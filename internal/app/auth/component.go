@@ -7,6 +7,7 @@ import (
 
 	"github.com/fireland/game/internal/auth"
 	"github.com/fireland/game/internal/common"
+	"github.com/sirupsen/logrus"
 	"github.com/topfreegames/pitaya/v2"
 	"github.com/topfreegames/pitaya/v2/component"
 )
@@ -42,13 +43,17 @@ type Response struct {
 
 func (c *Component) Register(ctx context.Context, in *RegisterRequest) (*Response, error) {
 	if in == nil {
+		logrus.Debug("auth.register rejected: nil request")
 		return response(common.CodeBadParam, "参数错误"), nil
 	}
+	logrus.WithField("account", in.Account).Debug("auth.register received")
 	result, err := c.service.Register(ctx, auth.RegisterInput{Account: in.Account, Password: in.Password, Nickname: in.Nickname})
 	if err != nil {
+		logrus.WithError(err).WithField("account", in.Account).Debug("auth.register failed")
 		return errorResponse(err), nil
 	}
 	c.bindSession(ctx, result.UID, result.Token, result.Nickname)
+	logrus.WithFields(logrus.Fields{"account": in.Account, "uid": result.UID}).Debug("auth.register completed")
 	return response(common.CodeOK, "ok", result), nil
 }
 

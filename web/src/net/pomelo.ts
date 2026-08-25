@@ -60,15 +60,25 @@ export class PomeloClient {
       this.socket = socket
       // The Pomelo protocol starts with a client handshake request.
       socket.onopen = () => {
+        console.debug('[FireLand][ws] open', this.endpoint)
         const handshake = new TextEncoder().encode(JSON.stringify({
           sys: { platform: 'web', libVersion: 'fireland-web', buildNumber: '1', version: '1.0' },
           user: {},
         }))
         this.sendPackage(PACKAGE_HANDSHAKE, handshake)
       }
-      socket.onerror = () => this.handshakeReject?.(new Error('无法连接游戏服务器'))
-      socket.onclose = () => this.cleanup(new Error('连接已断开'))
-      socket.onmessage = (event) => { void this.handlePacket(event.data) }
+      socket.onerror = (event) => {
+        console.error('[FireLand][ws] error', event)
+        this.handshakeReject?.(new Error('无法连接游戏服务器'))
+      }
+      socket.onclose = (event) => {
+        console.warn('[FireLand][ws] close', event.code, event.reason)
+        this.cleanup(new Error('连接已断开'))
+      }
+      socket.onmessage = (event) => {
+        console.debug('[FireLand][ws] message', event.data instanceof ArrayBuffer ? event.data.byteLength : 'non-arraybuffer')
+        void this.handlePacket(event.data).catch((error) => console.error('[FireLand][ws] packet error', error))
+      }
     })
     return this.connecting
   }
@@ -91,9 +101,11 @@ export class PomeloClient {
     const id = ++this.requestId
     const body = new TextEncoder().encode(JSON.stringify(data ?? {}))
     const message = encodeMessage(id, MESSAGE_REQUEST, route, body)
+    console.debug('[FireLand][ws] request', { route, id, bytes: message.byteLength })
     return new Promise<Envelope<T>>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(id)
+        console.error('[FireLand][ws] timeout', { route, id, pending: [...this.pending.keys()] })
         reject(new Error(`请求超时: ${route}`))
       }, timeoutMs)
       this.pending.set(id, { resolve: resolve as (value: Envelope) => void, reject, timer })
@@ -102,12 +114,20 @@ export class PomeloClient {
   }
 
   private async handlePacket(raw: ArrayBuffer | Blob): Promise<void> {
-    if (!(raw instanceof ArrayBuffer)) return
+    if (!(raw instanceof ArrayBuffer)) {
+      console.error('[FireLand][ws] ignored non-arraybuffer packet', raw)
+      return
+    }
     const packet = decodePackage(new Uint8Array(raw))
-    if (!packet) return
+    if (!packet) {
+      console.error('[FireLand][ws] invalid packet', { bytes: raw.byteLength })
+      return
+    }
+    console.debug('[FireLand][ws] packet', { type: packet.type, bytes: packet.body.byteLength })
     if (packet.type === PACKAGE_HANDSHAKE) {
       const response = parseJson<{ code?: number; data?: { code?: number } }>(packet.body)
       const code = response.code ?? response.data?.code
+      console.debug('[FireLand][ws] handshake', { code })
       if (code !== 200) {
         this.handshakeReject?.(new Error(`握手失败: ${code ?? 'unknown'}`))
         return
@@ -126,15 +146,22 @@ export class PomeloClient {
     }
     if (packet.type !== PACKAGE_DATA) return
     const message = await decodeMessage(packet.body)
-    if (!message) return
+    if (!message) {
+      console.error('[FireLand][ws] invalid message', { bytes: packet.body.byteLength })
+      return
+    }
+    console.debug('[FireLand][ws] decoded message', { type: message.type, id: message.id, route: message.route, bytes: message.body.byteLength })
     if (message.type === MESSAGE_RESPONSE && message.id !== undefined) {
       const pending = this.pending.get(message.id)
       if (!pending) return
       window.clearTimeout(pending.timer)
       this.pending.delete(message.id)
       try {
-        pending.resolve(parseJson<Envelope>(message.body))
+        const envelope = parseJson<Envelope>(message.body)
+        console.debug('[FireLand][ws] response', { id: message.id, code: envelope.code, msg: envelope.msg })
+        pending.resolve(envelope)
       } catch (error) {
+        console.error('[FireLand][ws] response json error', error)
         pending.reject(error instanceof Error ? error : new Error('响应解析失败'))
       }
       return
@@ -226,7 +253,8 @@ export async function decodeMessage(bytes: Uint8Array): Promise<{ type: number; 
       await writer.write(body)
       await writer.close()
       body = new Uint8Array(await new Response(stream.readable).arrayBuffer())
-    } catch {
+    } catch (error) {
+      console.error('[FireLand][ws] deflate decode error', error)
       return null
     }
   }

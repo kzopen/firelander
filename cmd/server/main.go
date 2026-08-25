@@ -46,6 +46,9 @@ func main() {
 	}
 
 	pitayaCfg := pitayaconfig.NewDefaultPitayaConfig()
+	// Keep the browser protocol payload uncompressed. The frontend still accepts
+	// compressed packets, but plain JSON avoids browser-specific zlib handling.
+	pitayaCfg.Handler.Messages.Compression = false
 	builder := pitaya.NewDefaultBuilder(true, "fireland", pitaya.Standalone, map[string]string{}, *pitayaCfg)
 	builder.AddAcceptor(acceptor.NewWSAcceptor(fmt.Sprintf(":%d", cfg.Server.Port)))
 	builder.Groups = groups.NewMemoryGroupService(builder.Config.Groups.Memory)
