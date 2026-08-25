@@ -1,0 +1,21 @@
+# Go build and test output
+.gotmp/
+.gocache/
+*.exe
+*.test
+*.out
+
+# Local tooling and IDE state
+.idea/
+.reasonix/
+
+# Frontend dependencies and build output
+web/node_modules/
+web/dist/
+
+# Local configuration and secrets
+config/config.yaml
+config/*.local.yaml
+.env
+.env.*
+!.env.example
