@@ -45,10 +45,10 @@ type LoginInput struct {
 }
 
 type Result struct {
-	UID      uint64
-	Token    string
-	Nickname string
-	Avatar   string
+	UID      uint64 `json:"uid"`
+	Token    string `json:"token"`
+	Nickname string `json:"nickname"`
+	Avatar   string `json:"avatar"`
 }
 
 type UserStore interface {

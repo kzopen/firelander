@@ -9,6 +9,8 @@ const MESSAGE_REQUEST = 0
 const MESSAGE_NOTIFY = 1
 const MESSAGE_RESPONSE = 2
 const MESSAGE_PUSH = 3
+const MESSAGE_TYPE_MASK = 0x07
+const MESSAGE_DATA_COMPRESSED = 0x10
 
 interface PendingRequest {
   resolve: (value: Envelope) => void
@@ -66,7 +68,7 @@ export class PomeloClient {
       }
       socket.onerror = () => this.handshakeReject?.(new Error('无法连接游戏服务器'))
       socket.onclose = () => this.cleanup(new Error('连接已断开'))
-      socket.onmessage = (event) => this.handlePacket(event.data)
+      socket.onmessage = (event) => { void this.handlePacket(event.data) }
     })
     return this.connecting
   }
@@ -99,7 +101,7 @@ export class PomeloClient {
     })
   }
 
-  private handlePacket(raw: ArrayBuffer | Blob): void {
+  private async handlePacket(raw: ArrayBuffer | Blob): Promise<void> {
     if (!(raw instanceof ArrayBuffer)) return
     const packet = decodePackage(new Uint8Array(raw))
     if (!packet) return
@@ -123,14 +125,18 @@ export class PomeloClient {
       return
     }
     if (packet.type !== PACKAGE_DATA) return
-    const message = decodeMessage(packet.body)
+    const message = await decodeMessage(packet.body)
     if (!message) return
     if (message.type === MESSAGE_RESPONSE && message.id !== undefined) {
       const pending = this.pending.get(message.id)
       if (!pending) return
       window.clearTimeout(pending.timer)
       this.pending.delete(message.id)
-      pending.resolve(parseJson<Envelope>(message.body))
+      try {
+        pending.resolve(parseJson<Envelope>(message.body))
+      } catch (error) {
+        pending.reject(error instanceof Error ? error : new Error('响应解析失败'))
+      }
       return
     }
     if (message.type === MESSAGE_PUSH && message.route) {
@@ -190,10 +196,10 @@ function decodePackage(bytes: Uint8Array): { type: number; body: Uint8Array } | 
   return { type: bytes[0], body: bytes.slice(4, length + 4) }
 }
 
-function decodeMessage(bytes: Uint8Array): { type: number; id?: number; route?: string; body: Uint8Array } | null {
+export async function decodeMessage(bytes: Uint8Array): Promise<{ type: number; id?: number; route?: string; body: Uint8Array } | null> {
   if (bytes.length < 2) return null
   const flag = bytes[0]
-  const type = flag >> 1
+  const type = (flag >> 1) & MESSAGE_TYPE_MASK
   let offset = 1
   let id: number | undefined
   if (type === MESSAGE_REQUEST || type === MESSAGE_RESPONSE) {
@@ -212,7 +218,19 @@ function decodeMessage(bytes: Uint8Array): { type: number; id?: number; route?: 
     route = new TextDecoder().decode(bytes.slice(offset, offset + routeLength))
     offset += routeLength
   }
-  return { type, id, route, body: bytes.slice(offset) }
+  let body = bytes.slice(offset)
+  if ((flag & MESSAGE_DATA_COMPRESSED) !== 0) {
+    try {
+      const stream = new DecompressionStream('deflate')
+      const writer = stream.writable.getWriter()
+      await writer.write(body)
+      await writer.close()
+      body = new Uint8Array(await new Response(stream.readable).arrayBuffer())
+    } catch {
+      return null
+    }
+  }
+  return { type, id, route, body }
 }
 
 function parseJson<T = unknown>(bytes: Uint8Array): T {

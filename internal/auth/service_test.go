@@ -2,8 +2,30 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 )
+
+func TestResultJSONUsesProtocolFieldNames(t *testing.T) {
+	payload, err := json.Marshal(Result{UID: 7, Token: "token", Nickname: "Alice", Avatar: "avatar"})
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	for _, field := range []string{"uid", "token", "nickname", "avatar"} {
+		if _, ok := fields[field]; !ok {
+			t.Fatalf("missing protocol field %q in %s", field, payload)
+		}
+	}
+	for _, field := range []string{"UID", "Token", "Nickname", "Avatar"} {
+		if _, ok := fields[field]; ok {
+			t.Fatalf("unexpected Go field %q in %s", field, payload)
+		}
+	}
+}
 
 func TestServiceRegisterLoginSession(t *testing.T) {
 	users := NewMemoryUserStore()
