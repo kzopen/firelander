@@ -11,6 +11,22 @@ export interface AuthResult {
   avatar?: string
 }
 
+export interface LegacyAuthResult {
+  UID?: number
+  Token?: string
+  Nickname?: string
+  Avatar?: string
+}
+
+export function normalizeAuthResult(data: Partial<AuthResult> & LegacyAuthResult): AuthResult {
+  return {
+    uid: data.uid ?? data.UID ?? 0,
+    token: data.token ?? data.Token ?? '',
+    nickname: data.nickname ?? data.Nickname ?? '',
+    avatar: data.avatar ?? data.Avatar,
+  }
+}
+
 export interface MatchResult {
   roomId: string
   seats: Array<{ uid: number; nickname: string; seat: number }>

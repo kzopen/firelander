@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { PomeloClient } from '../net/pomelo'
-import type { AuthResult, Envelope } from '../types/protocol'
+import { normalizeAuthResult, type AuthResult, type Envelope, type LegacyAuthResult } from '../types/protocol'
 
 export const client = new PomeloClient()
 
@@ -30,15 +30,16 @@ export const useSessionStore = defineStore('session', {
       this.busy = true
       this.error = ''
       try {
-        const result = await client.request<AuthResult>(route, payload)
+        const result = await client.request<AuthResult & LegacyAuthResult>(route, payload)
         this.connected = client.connected
         if (result.code !== 0 || !result.data) {
           this.error = result.msg || '登录失败'
           return false
         }
-        this.uid = result.data.uid
-        this.token = result.data.token
-        this.nickname = result.data.nickname
+        const auth = normalizeAuthResult(result.data)
+        this.uid = auth.uid
+        this.token = auth.token
+        this.nickname = auth.nickname
         localStorage.setItem('fireland.uid', String(this.uid))
         localStorage.setItem('fireland.token', this.token)
         localStorage.setItem('fireland.nickname', this.nickname)

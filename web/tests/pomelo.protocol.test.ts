@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { decodeMessage } from '../src/net/pomelo.ts'
+import { normalizeAuthResult } from '../src/types/protocol.ts'
 
 test('decodes compressed response messages', async () => {
   const payload = new TextEncoder().encode(JSON.stringify({ code: 0, msg: 'ok' }))
@@ -19,4 +20,13 @@ test('decodes compressed response messages', async () => {
   assert.equal(decoded?.type, 2)
   assert.equal(decoded?.id, 7)
   assert.deepEqual(new Uint8Array(decoded?.body ?? []), payload)
+})
+
+test('normalizes legacy uppercase auth response fields', () => {
+  assert.deepEqual(normalizeAuthResult({ UID: 7, Token: 'token', Nickname: 'Alice', Avatar: 'avatar' }), {
+    uid: 7,
+    token: 'token',
+    nickname: 'Alice',
+    avatar: 'avatar',
+  })
 })
