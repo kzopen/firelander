@@ -55,6 +55,19 @@ func (s *SQLUserStore) ByAccount(ctx context.Context, account string) (User, err
 	return user, nil
 }
 
+func (s *SQLUserStore) ByUID(ctx context.Context, uid uint64) (User, error) {
+	if s == nil || s.DB == nil {
+		return User{}, fmt.Errorf("mysql unavailable")
+	}
+	var user User
+	err := s.DB.QueryRowContext(ctx, `SELECT id, account, password_hash, nickname, avatar FROM user WHERE id = ? AND is_deleted = 0 LIMIT 1`, uid).
+		Scan(&user.UID, &user.Account, &user.PasswordHash, &user.Nickname, &user.Avatar)
+	if err != nil {
+		return User{}, err
+	}
+	return user, nil
+}
+
 type RedisSessionStore struct {
 	Client *redis.Client
 }

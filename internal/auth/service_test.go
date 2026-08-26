@@ -61,3 +61,22 @@ func TestServiceRegisterLoginSession(t *testing.T) {
 		t.Fatalf("resolved logged-out token with error %v", err)
 	}
 }
+
+func TestServiceResumeSession(t *testing.T) {
+	users := NewMemoryUserStore()
+	sessions := NewMemorySessionStore()
+	service := NewService(users, sessions)
+
+	registered, err := service.Register(context.Background(), RegisterInput{Account: "resume-user", Password: "password", Nickname: "Resume"})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	resumed, err := service.Resume(context.Background(), registered.Token)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if resumed.UID != registered.UID || resumed.Token != registered.Token {
+		t.Fatalf("resume result = %#v; want uid %d and original token", resumed, registered.UID)
+	}
+}

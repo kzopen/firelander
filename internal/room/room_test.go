@@ -74,3 +74,54 @@ func TestManagerRejectsDuplicateMatch(t *testing.T) {
 		t.Fatalf("duplicate match error = %v, want %v", err, ErrAlreadyInMatch)
 	}
 }
+
+func TestRoomScoresStartAtTenThousandAndSettle(t *testing.T) {
+	m := NewManager(10, nil)
+	var room *Room
+	for uid := uint64(1); uid <= 3; uid++ {
+		created, err := m.Match(uid, "P", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created != nil {
+			room = created
+		}
+	}
+	players := room.SnapshotPlayers()
+	for _, player := range players {
+		if player.Score != 10000 {
+			t.Fatalf("player %d score = %d, want 10000", player.UID, player.Score)
+		}
+	}
+
+	room.LandlordSeat = 0
+	settlement := room.finishGameLocked(room.Players[0].UID)
+	if settlement.ScoreDelta[0] != 20 || settlement.ScoreDelta[1] != -10 || settlement.ScoreDelta[2] != -10 {
+		t.Fatalf("score delta = %v, want [20 -10 -10]", settlement.ScoreDelta)
+	}
+	players = room.SnapshotPlayers()
+	if players[0].Score != 10020 || players[1].Score != 9990 || players[2].Score != 9990 {
+		t.Fatalf("scores after settlement = %#v", players)
+	}
+}
+
+func TestManagerCanLeaveAfterGameOver(t *testing.T) {
+	m := NewManager(10, nil)
+	var room *Room
+	for uid := uint64(1); uid <= 3; uid++ {
+		created, err := m.Match(uid, "P", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created != nil {
+			room = created
+		}
+	}
+	room.State = StateOver
+	if err := m.Cancel(1); err != nil {
+		t.Fatalf("leave over room: %v", err)
+	}
+	if _, _, err := m.playerRoom(1); err != ErrNotInRoom {
+		t.Fatalf("player room after leave = %v, want ErrNotInRoom", err)
+	}
+}

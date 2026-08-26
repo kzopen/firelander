@@ -19,6 +19,7 @@ interface PendingRequest {
 }
 
 export type PushHandler = (payload: unknown) => void
+export type ConnectionHandler = (connected: boolean) => void
 
 export class PomeloClient {
   private socket: WebSocket | null = null
@@ -28,6 +29,7 @@ export class PomeloClient {
   private requestId = 0
   private readonly pending = new Map<number, PendingRequest>()
   private readonly handlers = new Map<string, Set<PushHandler>>()
+  private readonly connectionHandlers = new Set<ConnectionHandler>()
   private heartbeatTimer: number | undefined
   private readonly endpoint: string
 
@@ -47,6 +49,7 @@ export class PomeloClient {
         this.connecting = null
         this.handshakeResolve = null
         this.handshakeReject = null
+        this.connectionHandlers.forEach((handler) => handler(true))
         resolve()
       }
       this.handshakeReject = (reason) => {
@@ -74,6 +77,7 @@ export class PomeloClient {
       socket.onclose = (event) => {
         console.warn('[FireLand][ws] close', event.code, event.reason)
         this.cleanup(new Error('连接已断开'))
+        this.connectionHandlers.forEach((handler) => handler(false))
       }
       socket.onmessage = (event) => {
         console.debug('[FireLand][ws] message', event.data instanceof ArrayBuffer ? event.data.byteLength : 'non-arraybuffer')
@@ -94,6 +98,11 @@ export class PomeloClient {
     handlers.add(handler)
     this.handlers.set(route, handlers)
     return () => handlers.delete(handler)
+  }
+
+  onConnectionChange(handler: ConnectionHandler): () => void {
+    this.connectionHandlers.add(handler)
+    return () => this.connectionHandlers.delete(handler)
   }
 
   async request<T>(route: string, data: unknown, timeoutMs = 5000): Promise<Envelope<T>> {

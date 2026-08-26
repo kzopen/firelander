@@ -29,7 +29,7 @@ export function normalizeAuthResult(data: Partial<AuthResult> & LegacyAuthResult
 
 export interface MatchResult {
   roomId: string
-  seats: Array<{ uid: number; nickname: string; seat: number }>
+  seats: Array<{ uid: number; nickname: string; seat: number; score: number }>
   mode: number
 }
 
@@ -37,6 +37,11 @@ export interface DealState {
   landlordSeat: number
   cards: number[]
   handCounts: number[]
+}
+
+export interface HandState {
+  landlordSeat: number
+  cards: number[]
 }
 
 export interface TurnState {
@@ -48,4 +53,28 @@ export interface PlayState {
   seat: number
   cards: number[]
   remain: number
+}
+
+export interface PassState {
+  seat: number
+  cleared: boolean
+}
+
+export interface GameOverState {
+  roomId: string
+  winnerUid: number
+  scoreDelta: number[]
+  scores: number[]
+}
+
+export interface ReconnectState {
+  roomId: string
+  state: number
+  seat: number
+  landlordSeat: number
+  handCards: number[]
+  lastPlay?: PlayState
+  turnSeat: number
+  callSeat: number
+  mode: number
 }

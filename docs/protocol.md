@@ -38,6 +38,7 @@
 | `auth.register` | req→resp | `{account, password, nickname?}` | `{uid, token, nickname}` | 注册即登录 |
 | `auth.login` | req→resp | `{account, password}` | `{uid, token, nickname, avatar}` | 登录，签发 session token（写 Redis，TTL 7d） |
 | `auth.guest` | req→resp | `{}` | `{uid, token, nickname}` | 游客登录（`user.account` 前缀 `guest_`） |
+| `auth.resume` | req→resp | `{token}` | `{uid, token, nickname, avatar}` | 刷新或断线后用已有 session token 恢复当前连接 |
 | `auth.logout` | req→resp | `{}` | `{}` | 注销，删 Redis session |
 
 ### 2.2 user（玩家）
@@ -53,14 +54,15 @@
 | --- | --- | --- | --- | --- |
 | `room.match` | req→resp | `{mode: 1}` | `{ok}` | 进入匹配队列（Redis，防重复入队） |
 | `room.matchCancel` | req→resp | `{}` | `{ok}` | 取消匹配 |
-| `room.onMatchSuccess` | 推送 | — | `{roomId, seats:[{uid,nickname,seat}], mode}` | 匹配成功进房 |
+| `room.onMatchSuccess` | 推送 | — | `{roomId, seats:[{uid,nickname,seat,score}], mode}` | 匹配成功进房；积分初始为 10000 |
 | `room.ready` | req→resp | `{}` | `{ok}` + 推送 `room.onReady` | 就绪（人满齐备后自动发牌） |
 | `room.onDeal` | 推送 | — | `{landlordSeat, cards:[...], handCounts:[17,17,20]}` | 发牌（仅本人可见 17 张 + 3 张底牌公开） |
-| `room.callLandlord` | req→resp | `{score: 0\|1\|2\|3}` | `{ok}` + 推送 `room.onCall` | 叫地主（3 为叫三分） |
+| `room.onHand` | 推送 | — | `{landlordSeat, cards:[...]}` | 地主确定后仅推送给本人，刷新加入底牌后的完整手牌 |
+| `room.callLandlord` | req→resp | `{score: 0\|1\|2\|3}` | `{ok}` + 推送 `room.onCall`（`{seat,score,nextSeat,landlordSeat,phase}`） | 叫地主（3 为叫三分）；确定地主时广播 `landlordSeat` |
 | `room.play` | req→resp | `{cards: [..]}` | `{ok}` + 推送 `room.onPlay` | 出牌（含"最后一手"判定） |
-| `room.pass` | req→resp | `{}` | `{ok}` + 推送 `room.onPass` | 不出 |
+| `room.pass` | req→resp | `{}` | `{ok}` + 推送 `room.onPass` | 不出；`onPass` 返回 `{seat, cleared}`，连续两次不出后 `cleared=true` 表示新一轮开始 |
 | `room.onTurn` | 推送 | — | `{seat, thinkTimeSec}` | 轮到谁出牌 |
-| `room.onGameOver` | 推送 | — | `{winnerSeat, landlordSeat, cards:[...], bombCount, mult, scoreDelta:[...]}` | 结算广播 |
+| `room.onGameOver` | 推送 | — | `{winnerSeat, landlordSeat, cards:[...], bombCount, mult, scoreDelta:[...], scores:[...]}` | 结算广播；`scoreDelta` 为本局输赢，`scores` 为结算后总积分 |
 | `room.reconnect` | req→resp | `{}` | `{roomId, state, seats, handCards, lastPlay, turnSeat, ...}` | 断线重连恢复现场 |
 | `room.leave` | req→resp | `{}` | `{ok}` + 推送 `room.onLeave` | 离开房间（对局中离开视为逃跑，按规则扣分） |
 | `room.onPlayerJoin/onPlayerLeave` | 推送 | — | `{uid, nickname, seat}` | 房间内人员变动 |
@@ -148,7 +150,7 @@ C1/C2/C3 ──room.match──▶ Room 组件：入 Redis 队列（set 防重�
 ```
 服务端按随机座位轮询：
   C_seat ──room.callLandlord(score)──▶ 校验：状态=叫地主阶段、当前叫座位
-        ◀──room.onCall(seat, score)── 广播
+        ◀──room.onCall(seat, score, landlordSeat)── 广播；确定地主时通知全员
   （首叫 0 分 → 顺延；最后一轮仍 0 → 重新发牌并广播原因）
   地主确定 → 底牌并入地主手牌 → room.onTurn(地主出牌)
 ```
@@ -159,7 +161,7 @@ C1/C2/C3 ──room.match──▶ Room 组件：入 Redis 队列（set 防重�
   C ──room.play(cards)──▶ 校验：状态/回合/手牌拥有/牌型合法/压过上家（algorithm 封装层）
         ◀──room.onPlay(seat, cards, remain)── 广播；remain==0 → 结算
   或 C ──room.pass──▶ 校验：不是首家
-        ◀──room.onPass(seat)── 广播
+        ◀──room.onPass(seat, cleared)── 广播；`cleared=true` 时进入新一轮
   结算：算炸弹数×倍率 → room.onGameOver → 写 MySQL(room_record + play_log) → 更新资产/排行
 ```
 
