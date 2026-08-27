@@ -1,0 +1,117 @@
+{
+  "package_version": 2,
+  "name": "cocos-ai-mcp",
+  "version": "0.0.2",
+  "title": "Cocos AI 助手",
+  "description": "在 Cocos Creator 编辑器内驻留的 MCP 服务，让 AI 自动开发游戏。",
+  "author": "cocos-ai-mcp",
+  "editor": ">=3.8.0",
+  "main": "./dist/main.js",
+  "private": true,
+  "panels": {
+    "default": {
+      "title": "Cocos AI 助手",
+      "type": "dockable",
+      "main": "dist/panels/default",
+      "size": {
+        "min-width": 620,
+        "min-height": 880,
+        "width": 620,
+        "height": 960
+      }
+    }
+  },
+  "contributions": {
+    "menu": [
+      {
+        "path": "Extension",
+        "label": "Cocos AI 助手",
+        "message": "open-panel"
+      }
+    ],
+    "messages": {
+      "open-panel": {
+        "methods": [
+          "openPanel"
+        ]
+      },
+      "ping": {
+        "methods": [
+          "ping"
+        ]
+      },
+      "start-server": {
+        "methods": [
+          "startServer"
+        ]
+      },
+      "stop-server": {
+        "methods": [
+          "stopServer"
+        ]
+      },
+      "get-server-status": {
+        "methods": [
+          "getServerStatus"
+        ]
+      },
+      "reload-server": {
+        "methods": [
+          "reloadServer"
+        ]
+      },
+      "get-server-info": {
+        "methods": [
+          "getServerInfo"
+        ]
+      },
+      "get-image-api-status": {
+        "methods": [
+          "getImageApiStatus"
+        ]
+      },
+      "save-image-api-settings": {
+        "methods": [
+          "saveImageApiSettings"
+        ]
+      },
+      "read-project-logs": {
+        "methods": [
+          "readProjectLogs"
+        ]
+      },
+      "run-diagnostic": {
+        "methods": [
+          "runDiagnostic"
+        ]
+      },
+      "screenshot-preview-to-file": {
+        "methods": [
+          "screenshotPreviewToFile"
+        ]
+      },
+      "test-image-api": {
+        "methods": [
+          "testImageApi"
+        ]
+      },
+      "get-recent-tool-calls": {
+        "methods": [
+          "getRecentToolCalls"
+        ]
+      },
+      "clear-tool-call-buffer": {
+        "methods": [
+          "clearToolCallBuffer"
+        ]
+      }
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.18.0",
+    "express": "^4.21.2",
+    "puppeteer-core": "^24.42.0",
+    "sharp": "^0.34.5",
+    "zod": "^3.24.0"
+  }
+}

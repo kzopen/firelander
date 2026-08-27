@@ -139,12 +139,14 @@ func (c *Component) Play(ctx context.Context, in *PlayRequest) (*Response, error
 	if err != nil {
 		return errorResponse(err), nil
 	}
-	state, _ := c.manager.Reconnect(uid)
-	players := c.playersFor(uid)
-	c.broadcastPlayers("room.onPlay", map[string]interface{}{"seat": play.Seat, "cards": play.Cards, "remain": len(state.HandCards)}, players)
 	if settlement != nil {
+		players := settlementPlayers(settlement)
+		c.broadcastPlayers("room.onPlay", map[string]interface{}{"seat": play.Seat, "cards": play.Cards, "remain": 0}, players)
 		c.broadcastPlayers("room.onGameOver", settlement, players)
 	} else {
+		state, _ := c.manager.Reconnect(uid)
+		players := c.playersFor(uid)
+		c.broadcastPlayers("room.onPlay", map[string]interface{}{"seat": play.Seat, "cards": play.Cards, "remain": len(state.HandCards)}, players)
 		c.broadcastPlayers("room.onTurn", map[string]interface{}{"seat": state.TurnSeat, "thinkTimeSec": 30, "phase": "playing"}, players)
 	}
 	return common.NewResponse(common.CodeOK, "ok", map[string]bool{"ok": true}), nil
@@ -248,6 +250,16 @@ func roomSeat(players []gameroom.SeatView, uid uint64) int {
 		}
 	}
 	return -1
+}
+
+func settlementPlayers(settlement *gameroom.Settlement) []gameroom.SeatView {
+	players := make([]gameroom.SeatView, 0, len(settlement.Players))
+	for _, player := range settlement.Players {
+		if player != nil {
+			players = append(players, gameroom.SeatView{UID: player.UID, Nickname: player.Nickname, Seat: player.Seat, Score: player.Score})
+		}
+	}
+	return players
 }
 
 // errorResponse 把房间业务错误翻译成对外错误码与中文提示

@@ -1,0 +1,8 @@
+# Cocos and npm generated files
+library/
+temp/
+local/
+build/
+build-templates/
+node_modules/
+extensions/cocos-ai-mcp/node_modules/

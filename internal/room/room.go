@@ -80,15 +80,16 @@ type DealState struct {
 
 // ReconnectState 断线重连时返回的完整对局快照
 type ReconnectState struct {
-	RoomID       string `json:"roomId"`             // 房间号（如 R000001），用于前端定位对局
-	State        State  `json:"state"`              // 当前房间阶段（等待/叫地主/出牌/结束）
-	Seat         int    `json:"seat"`               // 该玩家自己的座位号 0/1/2
-	LandlordSeat int    `json:"landlordSeat"`       // 地主座位；尚未确定时为 -1
-	HandCards    []int  `json:"handCards"`          // 该玩家当前手牌（可能已出掉一部分）
-	LastPlay     *Play  `json:"lastPlay,omitempty"` // 上一手出的牌；两家过牌清空后为 nil
-	TurnSeat     int    `json:"turnSeat"`           // 当前轮到谁出牌
-	CallSeat     int    `json:"callSeat"`           // 当前轮到谁叫地主（叫地主阶段有效）
-	RoomMode     int    `json:"mode"`               // 房间模式（匹配时传入，1 为默认模式）
+	RoomID       string     `json:"roomId"`             // 房间号（如 R000001），用于前端定位对局
+	State        State      `json:"state"`              // 当前房间阶段（等待/叫地主/出牌/结束）
+	Seat         int        `json:"seat"`               // 该玩家自己的座位号 0/1/2
+	Seats        []SeatView `json:"seats"`              // 房间内三家座位信息
+	LandlordSeat int        `json:"landlordSeat"`       // 地主座位；尚未确定时为 -1
+	HandCards    []int      `json:"handCards"`          // 该玩家当前手牌（可能已出掉一部分）
+	LastPlay     *Play      `json:"lastPlay,omitempty"` // 上一手出的牌；两家过牌清空后为 nil
+	TurnSeat     int        `json:"turnSeat"`           // 当前轮到谁出牌
+	CallSeat     int        `json:"callSeat"`           // 当前轮到谁叫地主（叫地主阶段有效）
+	RoomMode     int        `json:"mode"`               // 房间模式（匹配时传入，1 为默认模式）
 }
 
 // Settlement 一局结束的结算数据（既推送给客户端，也写入存储落库）
@@ -100,7 +101,7 @@ type Settlement struct {
 	BaseScore   int       `json:"baseScore"`   // 基础分：一局的计分单位
 	BombCount   int       `json:"bombCount"`   // 本局出现过的炸弹/王炸总数（决定翻倍）
 	Mult        int       `json:"mult"`        // 翻倍倍数 = 2^BombCount：每炸一次乘 2
-	ScoreDelta  []int     `json:"scoreDelta"`  // 三家积分变动：赢家 +Base*Mult*2，输家 -Base*Mult（按座位序）
+	ScoreDelta  []int     `json:"scoreDelta"`  // 三家积分变动：地主赢地主 +2 份、农民各 -1 份；地主输地主 -2 份、农民各 +1 份
 	Scores      []int     `json:"scores"`      // 三家结算后的累计积分（按座位序）
 	StartedAt   time.Time `json:"startTime"`   // 发牌时间（本局开始）
 	EndedAt     time.Time `json:"endTime"`     // 结算时间（本局结束）
@@ -395,11 +396,24 @@ func (m *Manager) Pass(uid uint64) (*Play, error) {
 func (m *Manager) Reconnect(uid uint64) (ReconnectState, error) {
 	room, player, err := m.playerRoom(uid)
 	if err != nil {
+		if errors.Is(err, ErrNotInRoom) {
+			m.removeQueuedLocked(uid)
+		}
 		return ReconnectState{}, err
 	}
 	room.mu.Lock()
 	defer room.mu.Unlock()
-	state := ReconnectState{RoomID: room.ID, State: room.State, Seat: player.Seat, LandlordSeat: room.LandlordSeat, HandCards: append([]int(nil), player.Hand...), TurnSeat: room.TurnSeat, CallSeat: room.CallSeat, RoomMode: room.Mode}
+	if room.State == StateOver {
+		m.clearRoomLocked(room)
+		return ReconnectState{}, ErrNotInRoom
+	}
+	seats := make([]SeatView, 0, len(room.Players))
+	for _, candidate := range room.Players {
+		if candidate != nil {
+			seats = append(seats, SeatView{UID: candidate.UID, Nickname: candidate.Nickname, Seat: candidate.Seat, Score: candidate.Score})
+		}
+	}
+	state := ReconnectState{RoomID: room.ID, State: room.State, Seat: player.Seat, Seats: seats, LandlordSeat: room.LandlordSeat, HandCards: append([]int(nil), player.Hand...), TurnSeat: room.TurnSeat, CallSeat: room.CallSeat, RoomMode: room.Mode}
 	if room.LastPlay != nil {
 		last := *room.LastPlay
 		last.Cards = append([]int(nil), last.Cards...)
@@ -414,6 +428,30 @@ func (m *Manager) MatchRoom(roomID string) (*Room, bool) {
 	room, ok := m.rooms[roomID]
 	m.mu.Unlock()
 	return room, ok
+}
+
+func (m *Manager) clearRoomLocked(room *Room) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, player := range room.Players {
+		if player != nil {
+			delete(m.byUID, player.UID)
+		}
+	}
+	delete(m.rooms, room.ID)
+}
+
+func (m *Manager) removeQueuedLocked(uid uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for mode, queue := range m.queues {
+		for index, player := range queue {
+			if player.UID == uid {
+				m.queues[mode] = append(queue[:index], queue[index+1:]...)
+				return
+			}
+		}
+	}
 }
 
 // SnapshotPlayers 返回房间内玩家对外可见信息（座位/昵称/积分）
@@ -487,16 +525,25 @@ func (r *Room) finishCallingLocked() {
 	r.TurnSeat = r.LandlordSeat
 }
 
-// finishGameLocked 某玩家出完牌即结束：计算三家积分变动并生成结算数据（须持有 room.mu）
+// finishGameLocked 某玩家出完牌即结束：按地主/农民身份计算三家积分变动并生成结算数据（须持有 room.mu）
 func (r *Room) finishGameLocked(winnerUID uint64) Settlement {
 	r.State = StateOver
 	delta := make([]int, 3)
 	mult := 1 << r.BombCount // 每炸一次翻一倍
-	for i, player := range r.Players {
-		if player.UID == winnerUID {
-			delta[i] = r.BaseScore * mult * 2 // 赢家 +2 倍基础分
-		} else {
-			delta[i] = -r.BaseScore * mult // 输家 -1 倍基础分
+	unit := r.BaseScore * mult
+	if r.Players[r.LandlordSeat].UID == winnerUID {
+		delta[r.LandlordSeat] = unit * 2
+		for seat := range r.Players {
+			if seat != r.LandlordSeat {
+				delta[seat] = -unit
+			}
+		}
+	} else {
+		delta[r.LandlordSeat] = -unit * 2
+		for seat := range r.Players {
+			if seat != r.LandlordSeat {
+				delta[seat] = unit
+			}
 		}
 	}
 	// 深拷贝玩家快照（含终局手牌）
@@ -558,5 +605,11 @@ func beats(current algorithm.Validation, previous *Play) bool {
 	if current.Kind == algorithm.HandBomb && previous.Kind != algorithm.HandBomb {
 		return true
 	}
-	return current.Kind == previous.Kind && current.Rank > previous.Rank
+	if current.Kind != previous.Kind || current.Rank <= previous.Rank {
+		return false
+	}
+	if current.Kind == algorithm.HandConsecutivePairs {
+		return current.Size == len(previous.Cards)
+	}
+	return true
 }

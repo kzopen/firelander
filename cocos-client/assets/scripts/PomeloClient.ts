@@ -1,0 +1,232 @@
+import { Envelope } from './protocol'
+
+const PACKAGE_HANDSHAKE = 1
+const PACKAGE_HANDSHAKE_ACK = 2
+const PACKAGE_HEARTBEAT = 3
+const PACKAGE_DATA = 4
+const PACKAGE_KICK = 5
+const MESSAGE_REQUEST = 0
+const MESSAGE_RESPONSE = 2
+const MESSAGE_PUSH = 3
+const MESSAGE_TYPE_MASK = 0x07
+const MESSAGE_DATA_COMPRESSED = 0x10
+
+interface PendingRequest {
+  resolve: (value: Envelope) => void
+  reject: (reason: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+export type PushHandler = (payload: unknown) => void
+
+/** Minimal Pomelo client for Cocos Creator native and web targets. */
+export class PomeloClient {
+  private socket: WebSocket | null = null
+  private connecting: Promise<void> | null = null
+  private handshakeResolve: (() => void) | null = null
+  private handshakeReject: ((reason: Error) => void) | null = null
+  private requestId = 0
+  private readonly pending = new Map<number, PendingRequest>()
+  private readonly handlers = new Map<string, Set<PushHandler>>()
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+
+  constructor(private readonly endpoint = 'ws://127.0.0.1:3250') {}
+
+  get connected(): boolean {
+    return this.socket?.readyState === WebSocket.OPEN
+  }
+
+  async connect(): Promise<void> {
+    if (this.connected) return
+    if (this.connecting) return this.connecting
+
+    this.connecting = new Promise<void>((resolve, reject) => {
+      this.handshakeResolve = () => {
+        this.connecting = null
+        this.handshakeResolve = null
+        this.handshakeReject = null
+        resolve()
+      }
+      this.handshakeReject = (error) => {
+        this.connecting = null
+        this.handshakeResolve = null
+        this.handshakeReject = null
+        reject(error)
+      }
+
+      const socket = new WebSocket(this.endpoint)
+      socket.binaryType = 'arraybuffer'
+      this.socket = socket
+      socket.onopen = () => {
+        const body = new TextEncoder().encode(JSON.stringify({
+          sys: { platform: 'cocos', libVersion: 'fireland-cocos', buildNumber: '1', version: '1.0' },
+          user: {},
+        }))
+        this.sendPackage(PACKAGE_HANDSHAKE, body)
+      }
+      socket.onerror = () => this.handshakeReject?.(new Error('无法连接游戏服务器'))
+      socket.onclose = () => this.cleanup(new Error('连接已断开'))
+      socket.onmessage = (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          void this.handlePacket(event.data)
+        }
+      }
+    })
+    return this.connecting
+  }
+
+  disconnect(): void {
+    this.socket?.close()
+    this.socket = null
+    this.cleanup(new Error('客户端主动断开'))
+  }
+
+  on(route: string, handler: PushHandler): () => void {
+    const handlers = this.handlers.get(route) ?? new Set<PushHandler>()
+    handlers.add(handler)
+    this.handlers.set(route, handlers)
+    return () => handlers.delete(handler)
+  }
+
+  async request<T>(route: string, data: unknown, timeoutMs = 5000): Promise<Envelope<T>> {
+    await this.connect()
+    const id = ++this.requestId
+    const body = new TextEncoder().encode(JSON.stringify(data ?? {}))
+    const message = encodeMessage(id, MESSAGE_REQUEST, route, body)
+    return new Promise<Envelope<T>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`请求超时: ${route}`))
+      }, timeoutMs)
+      this.pending.set(id, { resolve: resolve as (value: Envelope) => void, reject, timer })
+      this.sendPackage(PACKAGE_DATA, message)
+    })
+  }
+
+  private async handlePacket(raw: ArrayBuffer): Promise<void> {
+    const packet = decodePackage(new Uint8Array(raw))
+    if (!packet) return
+    if (packet.type === PACKAGE_HANDSHAKE) {
+      const response = parseJson<{ code?: number; data?: { code?: number } }>(packet.body)
+      const code = response.code ?? response.data?.code
+      if (code !== 200) {
+        this.handshakeReject?.(new Error(`握手失败: ${code ?? 'unknown'}`))
+        return
+      }
+      this.sendPackage(PACKAGE_HANDSHAKE_ACK, new Uint8Array(0))
+      this.handshakeResolve?.()
+      return
+    }
+    if (packet.type === PACKAGE_HEARTBEAT) {
+      this.sendPackage(PACKAGE_HEARTBEAT, new Uint8Array(0))
+      return
+    }
+    if (packet.type === PACKAGE_KICK) {
+      this.cleanup(new Error('服务器已断开当前会话'))
+      return
+    }
+    if (packet.type !== PACKAGE_DATA) return
+
+    const message = await decodeMessage(packet.body)
+    if (!message) return
+    if (message.type === MESSAGE_RESPONSE && message.id !== undefined) {
+      const pending = this.pending.get(message.id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      this.pending.delete(message.id)
+      try {
+        pending.resolve(parseJson<Envelope>(message.body))
+      } catch {
+        pending.reject(new Error('响应解析失败'))
+      }
+      return
+    }
+    if (message.type === MESSAGE_PUSH && message.route) {
+      const payload = parseJson(message.body)
+      this.handlers.get(message.route)?.forEach((handler) => handler(payload))
+    }
+  }
+
+  private sendPackage(type: number, body: Uint8Array): void {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      throw new Error('WebSocket 未连接')
+    }
+    const packet = new Uint8Array(4 + body.length)
+    packet[0] = type
+    packet[1] = (body.length >>> 16) & 0xff
+    packet[2] = (body.length >>> 8) & 0xff
+    packet[3] = body.length & 0xff
+    packet.set(body, 4)
+    this.socket.send(packet)
+  }
+
+  private cleanup(reason: Error): void {
+    this.handshakeReject?.(reason)
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    this.heartbeatTimer = null
+    this.pending.forEach(({ reject, timer }) => {
+      clearTimeout(timer)
+      reject(reason)
+    })
+    this.pending.clear()
+  }
+}
+
+function encodeMessage(id: number, type: number, route: string, body: Uint8Array): Uint8Array {
+  const routeBytes = new TextEncoder().encode(route)
+  const idBytes: number[] = []
+  let value = id
+  do {
+    idBytes.push(value & 0x7f)
+    value >>>= 7
+  } while (value > 0)
+  const result = new Uint8Array(1 + idBytes.length + 1 + routeBytes.length + body.length)
+  result[0] = type << 1
+  let offset = 1
+  idBytes.forEach((part, index) => {
+    result[offset++] = index === idBytes.length - 1 ? part : part | 0x80
+  })
+  result[offset++] = routeBytes.length
+  result.set(routeBytes, offset)
+  offset += routeBytes.length
+  result.set(body, offset)
+  return result
+}
+
+function decodePackage(bytes: Uint8Array): { type: number; body: Uint8Array } | null {
+  if (bytes.length < 4) return null
+  const length = (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]
+  if (bytes.length < length + 4) return null
+  return { type: bytes[0], body: bytes.slice(4, length + 4) }
+}
+
+async function decodeMessage(bytes: Uint8Array): Promise<{ type: number; id?: number; route?: string; body: Uint8Array } | null> {
+  if (bytes.length < 2) return null
+  const flag = bytes[0]
+  const type = (flag >> 1) & MESSAGE_TYPE_MASK
+  let offset = 1
+  let id: number | undefined
+  if (type === MESSAGE_REQUEST || type === MESSAGE_RESPONSE) {
+    id = 0
+    let shift = 0
+    while (offset < bytes.length) {
+      const part = bytes[offset++]
+      id |= (part & 0x7f) << shift
+      if ((part & 0x80) === 0) break
+      shift += 7
+    }
+  }
+  let route: string | undefined
+  if (type === MESSAGE_PUSH) {
+    const routeLength = bytes[offset++]
+    route = new TextDecoder().decode(bytes.slice(offset, offset + routeLength))
+    offset += routeLength
+  }
+  let body = bytes.slice(offset)
+  if ((flag & MESSAGE_DATA_COMPRESSED) !== 0) return null
+  return { type, id, route, body }
+}
+
+function parseJson<T = unknown>(bytes: Uint8Array): T {
+  return JSON.parse(new TextDecoder().decode(bytes)) as T
+}

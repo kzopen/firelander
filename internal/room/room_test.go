@@ -33,8 +33,8 @@ func TestManagerMatchReadyAndDeal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reconnect %d: %v", uid, err)
 		}
-		if len(state.HandCards) != 17 || state.State != StateCalling {
-			t.Fatalf("unexpected state for %d: hand=%d state=%v", uid, len(state.HandCards), state.State)
+		if len(state.HandCards) != 17 || state.State != StateCalling || len(state.Seats) != 3 {
+			t.Fatalf("unexpected state for %d: hand=%d state=%v seats=%d", uid, len(state.HandCards), state.State, len(state.Seats))
 		}
 	}
 }
@@ -105,6 +105,33 @@ func TestRoomScoresStartAtTenThousandAndSettle(t *testing.T) {
 	}
 }
 
+func TestRoomFarmersShareLandlordLoss(t *testing.T) {
+	m := NewManager(10, nil)
+	var room *Room
+	for uid := uint64(1); uid <= 3; uid++ {
+		created, err := m.Match(uid, "P", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created != nil {
+			room = created
+		}
+	}
+
+	room.LandlordSeat = 0
+	settlement := room.finishGameLocked(room.Players[1].UID)
+	want := []int{-20, 10, 10}
+	for seat, delta := range want {
+		if settlement.ScoreDelta[seat] != delta {
+			t.Fatalf("score delta[%d] = %d, want %d; all=%v", seat, settlement.ScoreDelta[seat], delta, settlement.ScoreDelta)
+		}
+	}
+	players := room.SnapshotPlayers()
+	if players[0].Score != 9980 || players[1].Score != 10010 || players[2].Score != 10010 {
+		t.Fatalf("scores after landlord loss = %#v", players)
+	}
+}
+
 func TestManagerCanLeaveAfterGameOver(t *testing.T) {
 	m := NewManager(10, nil)
 	var room *Room
@@ -123,5 +150,67 @@ func TestManagerCanLeaveAfterGameOver(t *testing.T) {
 	}
 	if _, _, err := m.playerRoom(1); err != ErrNotInRoom {
 		t.Fatalf("player room after leave = %v, want ErrNotInRoom", err)
+	}
+}
+
+func TestManagerReconnectAfterGameOverClearsFinishedRoom(t *testing.T) {
+	m := NewManager(10, nil)
+	var room *Room
+	for uid := uint64(1); uid <= 3; uid++ {
+		created, err := m.Match(uid, "P", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created != nil {
+			room = created
+		}
+	}
+	room.State = StateOver
+
+	if _, err := m.Reconnect(1); err != ErrNotInRoom {
+		t.Fatalf("reconnect after over = %v, want ErrNotInRoom", err)
+	}
+	for uid := uint64(1); uid <= 3; uid++ {
+		if _, _, err := m.playerRoom(uid); err != ErrNotInRoom {
+			t.Fatalf("player %d room after finished reconnect = %v, want ErrNotInRoom", uid, err)
+		}
+	}
+}
+
+func TestManagerCanMatchAgainAfterGameOverReconnect(t *testing.T) {
+	m := NewManager(10, nil)
+	var oldRoom *Room
+	for uid := uint64(1); uid <= 3; uid++ {
+		created, err := m.Match(uid, "P", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created != nil {
+			oldRoom = created
+		}
+	}
+	oldRoom.State = StateOver
+	if _, err := m.Reconnect(1); err != ErrNotInRoom {
+		t.Fatalf("reconnect after over = %v, want ErrNotInRoom", err)
+	}
+
+	for uid := uint64(1); uid <= 3; uid++ {
+		if _, err := m.Match(uid, "P", 1); err != nil {
+			t.Fatalf("rematch %d after over: %v", uid, err)
+		}
+	}
+}
+
+func TestManagerReconnectClearsQueuedPlayer(t *testing.T) {
+	m := NewManager(10, nil)
+	if room, err := m.Match(1, "test01", 1); err != nil || room != nil {
+		t.Fatalf("first match room=%#v err=%v, want queued", room, err)
+	}
+
+	if _, err := m.Reconnect(1); err != ErrNotInRoom {
+		t.Fatalf("reconnect while queued = %v, want ErrNotInRoom", err)
+	}
+	if _, err := m.Match(1, "test01", 1); err != nil {
+		t.Fatalf("match after queued reconnect: %v", err)
 	}
 }

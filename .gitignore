@@ -19,3 +19,10 @@ config/*.local.yaml
 .env
 .env.*
 !.env.example
+
+# Logs
+logs/
+*.log
+
+# Archived build artifacts
+vue-web.zip

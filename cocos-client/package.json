@@ -1,0 +1,13 @@
+{
+  "name": "fireland-cocos-client",
+  "uuid": "c4a7a7e4-5b13-4c8c-92d9-0d2f1b6b4d19",
+  "version": "0.1.0",
+  "type": "module",
+  "creator": {
+    "version": "3.8.8"
+  },
+  "description": "FireLand 斗地主 Cocos Creator 客户端",
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  }
+}
